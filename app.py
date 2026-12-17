@@ -392,8 +392,6 @@ NEXT_MORNING_FEATURES = [
     "Do Exercise",
     "English",
     "Book",
-    "Bedtime_shifted",
-    "Sleep_Duration_Hours",
     "Mood At Night_roll7",
     "Physical Health_roll7",
     "DayOfWeek",
@@ -792,8 +790,9 @@ with st.sidebar:
 # =============================================================================
 # TABS
 # =============================================================================
-tab_auto, tab_sim, tab_opt, tab_analytics = st.tabs(
+tab_hub, tab_auto, tab_sim, tab_opt, tab_analytics = st.tabs(
     [
+        "🏠 Overview & Log",
         "🔮 Automated Recommendations",
         "⚙️ Scenario Simulation",
         "🎯 Reality-Aware Goal Seeker",
@@ -826,7 +825,7 @@ with tab_auto:
         )
     if pd.notna(y_bed_shifted) and y_bed_shifted >= 14.0:
         auto_warnings.append(
-            f"🌙 **Late Bedtime Drift ({format_shifted_hour(y_bed_shifted)}):** Sleeping after `02:00` lowers your morning mood by **~1.3 points** vs before `23:30`."
+            f"🌙 **Late Bedtime Drift ({format_shifted_hour(y_bed_shifted)}):** Sleeping after `02:00` is worth watching; see the Overview tab."
         )
     if day_name == "Friday":
         auto_warnings.append(
@@ -1404,3 +1403,8 @@ with tab_analytics:
     ax5.legend(loc="lower left")
     st.pyplot(fig5)
     plt.close(fig5)
+
+
+import study_hub
+with tab_hub:
+    study_hub.render(file_bytes)
