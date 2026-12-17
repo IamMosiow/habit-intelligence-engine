@@ -1,4 +1,7 @@
 import datetime
+import datetime as dt
+import io
+import re
 import warnings
 
 import matplotlib.pyplot as plt
@@ -327,7 +330,7 @@ def load_and_preprocess(file_bytes):
         df_val["English_Min15_Raw"] = 0
 
     # Calendar features
-    df_val["DayOfWeek"] = df_val.index.dayofweek
+    df_val["DayOfWeek"] = df_val.index.day_of_week
     df_val["DayName"] = df_val.index.day_name()
     df_val["Is_Thu"] = (df_val["DayOfWeek"] == 3).astype(int)
     df_val["Is_Fri"] = (df_val["DayOfWeek"] == 4).astype(int)
@@ -683,7 +686,10 @@ if uploaded_file is None:
 # =============================================================================
 # LOAD, VALIDATE & TRAIN (ALL CACHED)
 # =============================================================================
-file_bytes = uploaded_file.getvalue()
+_raw = uploaded_file.getvalue()
+if st.session_state.get("src") != hash(_raw):
+    st.session_state.update(src=hash(_raw), csv=_raw)
+file_bytes = st.session_state.csv  # includes edits made in the Overview tab
 df_proc, meta = load_and_preprocess(file_bytes)
 
 if meta.get("error"):
@@ -1405,6 +1411,151 @@ with tab_analytics:
     plt.close(fig5)
 
 
-import study_hub
+# =============================================================================
+# OVERVIEW & LOG TAB
+# =============================================================================
+
+def to_minutes(v):
+    """H:MM:SS, or MM:SS when the tracker dropped a zero hour."""
+    try:
+        p = [int(x) for x in str(v).strip().split(":")]
+        if len(p) not in (2, 3): return np.nan
+        h, m, s = [0] * (3 - len(p)) + p
+        return h * 60 + m + s / 60
+    except ValueError: return np.nan
+
+def to_hms(m): return f"{int(m)//60:02d}:{int(m)%60:02d}:00"
+
+def load_log(b):
+    raw = pd.read_csv(io.BytesIO(b), dtype=str)
+    d = raw.assign(a=raw["Activity name"].str.strip(), D=pd.to_datetime(raw.Date, format="%m/%d/%y", errors="coerce"))
+    t = d.pivot_table(index="D", columns="a", values="Value", aggfunc="first")
+    s = d.pivot_table(index="D", columns="a", values="State", aggfunc="first")
+    col = lambda f, n: f[n] if n in f else pd.Series(index=t.index, dtype=object)
+    s = s.reindex(t.index.union(s.index)); t = t.reindex(s.index)
+    x = pd.DataFrame(index=t.index)
+    x["study"] = col(t, "Study hours").map(to_minutes).mask(col(s, "Study hours") == "Pending")
+    bed, wake = col(t, "Bedtime").map(to_minutes), col(t, "Wake time").map(to_minutes)
+    x["sleep"] = ((wake - bed) % 1440) / 60  # Date = wake-up day
+    x["day"] = col(s, "Work day").map({"Done": "Work", "Fail": "Off"}).fillna("Not logged")
+    return raw, d, x
+
+def audit(d, x):
+    """Canonical copy: original columns untouched, corrections added beside them."""
+    out = d.drop(columns=["a", "D"]).copy()
+    time = d.a.isin(["Bedtime", "Wake time", "Study hours"])
+    m = d.Value.where(time).map(to_minutes)
+    out["Value_canonical"] = m.map(to_hms, na_action="ignore")
+    flag = pd.Series("", index=d.index)
+    flag[time & d.Value.str.count(":").eq(1)] = "read MM:SS as 00:MM:SS"
+    flag[d.a.eq("Bedtime") & m.eq(0)] = "CHECK: midnight, or left at default?"
+    flag[d.a.eq("Bedtime") & m.between(720, 1290)] = "CHECK: unusually early bedtime"
+    odd = d.D.map((x.sleep < 4.5) | (x.sleep > 10.5)).eq(True)
+    flag[d.a.isin(["Bedtime", "Wake time"]) & odd] = "CHECK: sleep under 4.5h or over 10.5h"
+    rating = d.a.str.startswith(("Mood", "Physical", "Lunch", "Dinner"))
+    flag[rating & pd.to_numeric(d.Value, errors="coerce").eq(0)] = "0 rating = not entered"
+    out["Flag"] = flag
+    return out
+
+def upsert(raw, date, values):
+    out = raw.copy(); key = f"{date.month}/{date.day}/{date:%y}"
+    for name, (value, state) in values.items():
+        same = out["Activity name"].str.strip() == name
+        hit = same & (out.Date == key)
+        if not hit.any():
+            row = out[same].iloc[-1].copy() if same.any() else pd.Series(index=out.columns, dtype=object)
+            row["ID"] = str(pd.to_numeric(out.ID).max() + 1); row["Date"] = key; row["Activity name"] = row["Activity name"] if same.any() else name
+            out = pd.concat([out, row.to_frame().T], ignore_index=True); hit = out.index == len(out) - 1
+        out.loc[hit, "Value"] = value; out.loc[hit, "State"] = state
+    return out
+
+HABITS = {"Do Exercise": "Exercise", "English": "English", "Book": "Reading", "Quran": "Quran", "Morning Prayer": "Morning prayer",
+          "Night Prayer": "Night prayer", "Zekr": "Zekr", "No Soda": "No soda", "No J": "No J", "Study hours": "Study goal"}
+
+def parse_clock(v):
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", v or "")
+    return f"{int(m[1]):02d}:{m[2]}:00" if m and int(m[1]) < 24 and int(m[2]) < 60 else None
+
+def parse_study(v):
+    v = (v or "").strip()
+    if v.isdigit(): m = int(v)
+    elif re.fullmatch(r"\d{1,2}:\d{2}", v): m = int(v.split(":")[0]) * 60 + int(v.split(":")[1])
+    else: return None
+    return m if m <= 960 else None
+
+def habit_trends(d):
+    S = d.pivot_table(index="D", columns="a", values="State", aggfunc="first"); end = S.index.max(); rows = []
+    for k, label in HABITS.items():
+        if k not in S: continue
+        y = S[k].map({"Done": 1.0, "Fail": 0.0}).dropna()
+        cur = y[y.index > end - pd.Timedelta("28D")]; old = y[(y.index <= end - pd.Timedelta("28D")) & (y.index > end - pd.Timedelta("56D"))]
+        if len(cur) >= 14 and len(old) >= 14: rows.append((label, cur.mean(), old.mean()))
+    return pd.DataFrame(rows, columns=["habit", "last_28d", "prior_28d"]).assign(change=lambda t: t.last_28d - t.prior_28d)
+
+def save_entry():
+    """Form callback: runs before the page reruns, so every tab sees the updated data."""
+    ss = st.session_state; raw = load_log(ss.csv)[0]; v, bad = {}, []
+    for name, text in (("Bedtime", ss.f_bed), ("Wake time", ss.f_wake)):
+        if text.strip():
+            ok = parse_clock(text)
+            if ok: v[name] = (ok, "Done")
+            else: bad.append(name)
+    if ss.f_study.strip():
+        m = parse_study(ss.f_study)
+        if m is None: bad.append("Study")
+        else: v["Study hours"] = (to_hms(m), "Done" if m >= 120 else "Fail")
+    if ss.f_work != "Leave as is": v["Work day"] = (np.nan, "Done" if ss.f_work == "Yes" else "Fail")
+    if bad: ss.flash_err = "Could not read: " + ", ".join(bad) + ". Use 24-hour HH:MM for times and whole minutes (or H:MM) for study."
+    elif not v: ss.flash_warn = "Nothing to save: fill in at least one field."
+    else:
+        ss.csv = upsert(raw, ss.f_date, v).to_csv(index=False).encode()
+        ss.flash = f"Saved {ss.f_date:%d %b %Y}. Download the updated file below so it is not lost."
+
+def render_overview():
+    raw, d, x = load_log(st.session_state.csv)
+    s = x[x.study.notna()]
+    if s.empty:
+        st.info("No 'Study hours' records found yet. Log a day below to start the study overview.")
+    else:
+        end = s.index.max(); now = s[s.index > end - pd.Timedelta("7D")]; prev = s[(s.index <= end - pd.Timedelta("7D")) & (s.index > end - pd.Timedelta("35D"))]
+        a, b, c = st.columns(3)
+        a.metric("Study per day, last 7 days", f"{now.study.mean()/60:.1f} h", f"{(now.study.mean()-prev.study.mean())/60:+.1f} h vs prior 4 weeks" if len(prev) else None)
+        sl = x.sleep.dropna()
+        b.metric("Sleep, last 7 logged nights", f"{sl.tail(7).mean():.1f} h" if len(sl) else "n/a")
+        goals = {"Work": c.number_input("Work-day goal (min)", 0, 720, 150, 15), "Off": c.number_input("Other-day goal (min)", 0, 720, 240, 15)}
+        last = s[s.index > end - pd.Timedelta("28D")]
+        hit = last.study >= last.day.map(goals).fillna(goals["Off"])
+        st.progress(float(hit.mean()), text=f"Goal met on {hit.sum()} of the last {len(hit)} study days")
+        st.subheader("Weekly study hours (daily average, Sat–Fri)")
+        st.bar_chart(s.study.resample("W-FRI").mean().tail(16) / 60)
+        st.subheader("What goes with more study (association, not proof)")
+        g = lambda k: s.groupby(k, observed=True).study.agg(days="count", avg_minutes="mean").round()
+        l, r = st.columns(2)
+        l.dataframe(g("day")); r.dataframe(g(pd.cut(s.sleep, [0, 6, 7, 8, 9, 24], right=False, labels=["<6h", "6–7h", "7–8h", "8–9h", "9h+"])))
+        st.caption("Sleep length and wake time are tangled with work days, so compare within one day type before acting.")
+    t = habit_trends(d)
+    if len(t):
+        st.subheader("Habit consistency: last 28 days vs the 28 before")
+        t = t.sort_values("change")
+        for r in t[t.change <= -0.1].head(2).itertuples(): st.warning(f"{r.habit} fell from {r.prior_28d:.0%} to {r.last_28d:.0%} of days. Attach it to something you already do every day.")
+        for r in t[t.change >= 0.1].tail(2).itertuples(): st.success(f"{r.habit} rose from {r.prior_28d:.0%} to {r.last_28d:.0%}. Keep the same routine.")
+        st.bar_chart(t.set_index("habit")[["prior_28d", "last_28d"]])
+    st.subheader("Log or edit a day")
+    for key, show in (("flash", st.success), ("flash_warn", st.warning), ("flash_err", st.error)):
+        if st.session_state.get(key): show(st.session_state.pop(key))
+    with st.form("log"):
+        st.date_input("Date (the day you woke up)", dt.date.today(), key="f_date")
+        a, b, c, e = st.columns(4)
+        a.text_input("Bedtime last night (HH:MM)", key="f_bed"); b.text_input("Wake time (HH:MM)", key="f_wake")
+        c.text_input("Study (minutes, or H:MM)", key="f_study"); e.selectbox("Work day?", ["Leave as is", "Yes", "No"], key="f_work")
+        st.form_submit_button("Save entry", on_click=save_entry)
+    st.download_button("Download updated data (use this as your next upload)", st.session_state.csv, "activity_updated.csv")
+    q = audit(d, x)
+    st.subheader("Data checks")
+    chk = q[q.Flag.str.startswith("CHECK")]
+    st.caption(f"{len(chk)} records worth a second look; originals are never changed.")
+    st.dataframe(chk[["Date", "Activity name", "Value", "Value_canonical", "Flag"]], hide_index=True)
+    st.download_button("Download audited copy (originals + canonical times + flags)", q.to_csv(index=False), "activity_audited.csv")
+
 with tab_hub:
-    study_hub.render(file_bytes)
+    render_overview()
