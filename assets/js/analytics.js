@@ -2,6 +2,7 @@
 export const MOOD_RESCALE_DATE="2026-08-13";
 export const REQUIRED_COLUMNS=["ID","Activity name","Date","State","Goal type","Goal","Value","Unit","Note","Checklist"];
 export const RATING_FIELDS=["Mood In Morning","Mood At Night","Physical Health","Lunch Quality","Dinner Quality"];
+export const HABIT_FIELDS=["Morning Prayer","Night Prayer","Zekr","Quran","Do Exercise","English","Book","No Soda","No J","Wake up early","Sleep early"];
 const finite=v=>v!==null&&v!==""&&Number.isFinite(Number(v)), num=v=>finite(v)?Number(v):NaN;
 export const mean=a=>{const x=a.filter(Number.isFinite);return x.length?x.reduce((s,v)=>s+v,0)/x.length:NaN;};
 export const sd=a=>{const x=a.filter(Number.isFinite),m=mean(x);return x.length>1?Math.sqrt(x.reduce((s,v)=>s+(v-m)**2,0)/(x.length-1)):NaN;};
@@ -19,13 +20,53 @@ function invert(A){const n=A.length,M=A.map((r,i)=>[...r,...r.map((_,j)=>i===j?1
 const tr=A=>A[0].map((_,j)=>A.map(r=>r[j])),mul=(A,B)=>A.map(r=>B[0].map((_,j)=>r.reduce((s,x,k)=>s+x*B[k][j],0))),mv=(A,v)=>A.map(r=>r.reduce((s,x,i)=>s+x*v[i],0));
 export function olsHC3(days,outcome,predictor,{includeWork=false}={}){const rows=days.filter(d=>Number.isFinite(d[outcome])&&Number.isFinite(predictor(d))&&(!includeWork||d.work_state));if(rows.length<30||new Set(rows.map(predictor)).size<2)return null;const t=rows.map(d=>Math.round((d.date-days[0].date)/86400000)),tm=mean(t),ts=sd(t)||1,weekdays=[...new Set(rows.map(d=>(d.date.getDay()+6)%7))].sort((a,b)=>a-b),X=rows.map((d,i)=>[1,(t[i]-tm)/ts,...weekdays.slice(1).map(k=>((d.date.getDay()+6)%7)===k?1:0),...(includeWork?[d.work_state==="Work"?1:0]:[]),predictor(d)]),y=rows.map(d=>d[outcome]),Xt=tr(X),inv=invert(mul(Xt,X));if(!inv)return null;const beta=mv(inv,mv(Xt,y)),res=y.map((v,i)=>v-X[i].reduce((s,x,j)=>s+x*beta[j],0)),Xi=mul(X,inv),meat=Array.from({length:X[0].length},()=>Array(X[0].length).fill(0));for(let i=0;i<rows.length;i++){let leverage=Xi[i].reduce((sum,v,j)=>sum+v*X[i][j],0);const w=(res[i]/Math.max(1-leverage,1e-8))**2;for(let a=0;a<X[0].length;a++)for(let b=0;b<X[0].length;b++)meat[a][b]+=X[i][a]*X[i][b]*w;}const cov=mul(mul(inv,meat),inv),j=beta.length-1,se=Math.sqrt(Math.max(cov[j][j],0)),effect=beta[j],z=se?effect/se:0,p=se?erfc(Math.abs(z)/Math.SQRT2):1;return{n:rows.length,effect,se,p,lo:effect-1.96*se,hi:effect+1.96*se,n1:rows.filter(d=>predictor(d)===1).length,n0:rows.filter(d=>predictor(d)===0).length,rate:mean(rows.map(predictor))};}
 export function benjaminiHochberg(values){const o=values.map((p,i)=>({p,i})).sort((a,b)=>a.p-b.p),q=Array(values.length);let run=1;for(let j=o.length-1;j>=0;j--){run=Math.min(run,o[j].p*o.length/(j+1));q[o[j].i]=Math.min(1,run);}return q;}
-export function runAnalysis(data){const {days,habits}=data,effects={},dayIndex=new Map(days.map((d,i)=>[d,i]));for(const outcome of ["study_min","mood_pm","mood_am"]){const rows=[];for(const h of habits)for(const lag of(outcome==="mood_am"?[1]:[0,1])){const pred=d=>{const i=dayIndex.get(d)-lag;return i>=0?days[i][h]:NaN;},sample=days.filter(d=>Number.isFinite(d[outcome])&&Number.isFinite(pred(d)));if(sample.length<50)continue;const n1=sample.filter(d=>pred(d)===1).length,n0=sample.length-n1;if(Math.min(n1,n0)<15)continue;const work=outcome==="study_min"&&sample.filter(d=>d.work_state).length/sample.length>=.8,r=olsHC3(days,outcome,pred,{includeWork:work});if(r)rows.push({habit:h,timing:lag?"Previous day":"Same day",lag,...r});}const q=benjaminiHochberg(rows.map(r=>r.p));rows.forEach((r,i)=>r.q=q[i]);effects[outcome]=rows.sort((a,b)=>a.p-b.p);}const sleep=[];for(const o of["study_min","mood_am","mood_pm"]){const r=olsHC3(days,o,d=>d.sleep_h);if(r)sleep.push({outcome:o,n:r.n,effect_per_hour:r.effect,lo:r.lo,hi:r.hi,p:r.p});}const specs=[["exercise_min","Exercise",30,"30 minutes"],["english_min","English",30,"30 minutes"],["reading_pages","Reading",5,"5 pages"],["social_media_min","Social media",30,"30 minutes"],["water_ml","Water intake",500,"500 ml"]],doses=[];for(const[c,label,step,increment]of specs){if(days.filter(d=>Number.isFinite(d[c])).length<40)continue;for(const o of["study_min","mood_pm","mood_am"]){const r=olsHC3(days,o,d=>d[c]/step);if(r)doses.push({activity:label,outcome:o,increment,effect:r.effect,lo:r.lo,hi:r.hi,n:r.n,p:r.p});}}const qd=benjaminiHochberg(doses.map(r=>r.p));doses.forEach((r,i)=>r.q=qd[i]);const work=olsHC3(days,"study_min",d=>d.work_state==="Work"?1:d.work_state==="Off"?0:NaN);
- const smooth=(key,i)=>{let lo=Math.max(0,i-30),hi=Math.min(days.length,i+31),a=days.slice(lo,hi).map(d=>d[key]).filter(Number.isFinite);return a.length>=21?mean(a):NaN;};
- const linkHabits=habits.filter(h=>days.filter(d=>Number.isFinite(d[h])).length>200),residuals=Object.fromEntries(linkHabits.map(h=>[h,days.map((d,i)=>Number.isFinite(d[h])&&Number.isFinite(smooth(h,i))?d[h]-smooth(h,i):NaN)]));
+
+function centeredResiduals(days,key,groupKey){
+ const base=days.map(d=>d[key]),roll=base.map((_,i)=>{const a=base.slice(Math.max(0,i-30),Math.min(base.length,i+31)).filter(Number.isFinite);return a.length>=21?mean(a):NaN;});
+ const raw=base.map((v,i)=>Number.isFinite(v)&&Number.isFinite(roll[i])?v-roll[i]:NaN),groups=new Map();
+ raw.forEach((v,i)=>{if(Number.isFinite(v)){const g=groupKey(days[i]);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(v);}});
+ const gm=new Map([...groups].map(([k,a])=>[k,mean(a)]));
+ return raw.map((v,i)=>Number.isFinite(v)?v-gm.get(groupKey(days[i])):NaN);
+}
+function diffStats(x,y){
+ const a=[],b=[];for(let i=0;i<x.length;i++)if(Number.isFinite(x[i])&&Number.isFinite(y[i]))(x[i]===1?a:b).push(y[i]);
+ if(a.length<15||b.length<15)return null;
+ const effect=mean(a)-mean(b),se=Math.sqrt(sd(a)**2/a.length+sd(b)**2/b.length),z=se?effect/se:0;
+ return{effect,se,lo:effect-1.96*se,hi:effect+1.96*se,p:se?erfc(Math.abs(z)/Math.SQRT2):1,n:a.length+b.length,n1:a.length,n0:b.length};
+}
+function median(a){const x=a.filter(Number.isFinite).sort((a,b)=>a-b);if(!x.length)return NaN;const m=Math.floor(x.length/2);return x.length%2?x[m]:(x[m-1]+x[m])/2;}
+function clockLabel(v){if(!Number.isFinite(v))return"";let h=Math.floor(v)%24,m=Math.round((v-Math.floor(v))*60);if(m===60){h=(h+1)%24;m=0;}return String(h).padStart(2,"0")+":"+String(m).padStart(2,"0");}
+export function runAnalysis(data){
+ const {days,habits}=data,effects={};
+ for(const outcome of ["study_min","mood_pm","mood_am"]){
+  const group=d=>outcome==="study_min"?(d.work_state||"Unlogged"):d.date.getDay();
+  const residual=centeredResiduals(days,outcome,group),rows=[];
+  for(const h of habits)for(const lag of(outcome==="mood_am"?[1]:[0,1])){
+   const x=days.map((d,i)=>i>=lag?days[i-lag][h]:NaN),r=diffStats(x,residual);
+   if(r)rows.push({habit:h,timing:lag?"Previous day":"Same day",lag,...r,rate:mean(x.filter((v,i)=>Number.isFinite(v)&&Number.isFinite(residual[i]))),now:mean(x.slice(-14)),hist:mean(x)});
+  }
+  const specs=[["sleep_h","Slept more than ","h",v=>v],["bed_min","Went to bed after ","",v=>((v/60-12+24)%24)+12],["wake_min","Woke after ","",v=>v/60]];
+  for(const[key,prefix,suffix,transform]of specs){
+   const vals=days.map(d=>Number.isFinite(d[key])?transform(d[key]):NaN),valid=vals.filter(Number.isFinite);
+   if(valid.length<=40)continue;
+   const med=median(valid),x=vals.map(v=>Number.isFinite(v)?(v>med?1:0):NaN),r=diffStats(x,residual);
+   if(r){const label=key==="sleep_h"?prefix+med.toFixed(1)+suffix:prefix+clockLabel(med%24);rows.push({habit:label,timing:"Same day",lag:0,...r,rate:mean(x),now:mean(x.slice(-14)),hist:mean(x),predictorType:key});}
+  }
+  const q=benjaminiHochberg(rows.map(r=>r.p));rows.forEach((r,i)=>r.q=q[i]);effects[outcome]=rows.sort((a,b)=>a.p-b.p);
+ }
+ const sleep=[];for(const o of["study_min","mood_am","mood_pm"]){const r=olsHC3(days,o,d=>d.sleep_h);if(r)sleep.push({outcome:o,n:r.n,effect_per_hour:r.effect,lo:r.lo,hi:r.hi,p:r.p});}
+ const specs=[["exercise_min","Exercise",30,"30 minutes"],["english_min","English",30,"30 minutes"],["reading_pages","Reading",5,"5 pages"],["social_media_min","Social media",30,"30 minutes"],["water_ml","Water intake",500,"500 ml"]],doses=[];
+ for(const[c,label,step,increment]of specs){if(days.filter(d=>Number.isFinite(d[c])).length<40)continue;for(const o of["study_min","mood_pm","mood_am"]){const r=olsHC3(days,o,d=>d[c]/step);if(r)doses.push({activity:label,outcome:o,increment,effect:r.effect,lo:r.lo,hi:r.hi,n:r.n,p:r.p});}}
+ const qd=benjaminiHochberg(doses.map(r=>r.p));doses.forEach((r,i)=>r.q=qd[i]);
+ const workX=days.map(d=>d.work_state==="Work"?1:d.work_state==="Off"?0:NaN),work=diffStats(workX,days.map(d=>d.study_min));
+ const linkHabits=habits.filter(h=>days.filter(d=>Number.isFinite(d[h])).length>200);
+ const residuals=Object.fromEntries(linkHabits.map(h=>[h,days.map((d,i)=>d[h]-(Number.isFinite(d[h])?mean(days.slice(Math.max(0,i-30),Math.min(days.length,i+31)).map(x=>x[h]).filter(Number.isFinite)):NaN))]));
  const pearson=(x,y)=>{const p=x.map((v,i)=>[v,y[i]]).filter(([a,b])=>Number.isFinite(a)&&Number.isFinite(b));if(p.length<2)return NaN;const mx=mean(p.map(z=>z[0])),my=mean(p.map(z=>z[1])),den=Math.sqrt(p.reduce((a,z)=>a+(z[0]-mx)**2,0)*p.reduce((a,z)=>a+(z[1]-my)**2,0));return den?p.reduce((a,z)=>a+(z[0]-mx)*(z[1]-my),0)/den:NaN;};
  const corr=linkHabits.map(a=>linkHabits.map(b=>pearson(residuals[a],residuals[b]))),transitions=[];
- for(const a of linkHabits)for(const b of linkHabits){if(a===b)continue;const p=[];for(let i=1;i<days.length;i++)if(Number.isFinite(days[i-1][a])&&Number.isFinite(residuals[b][i]))p.push([days[i-1][a],residuals[b][i]]);const p1=p.filter(x=>x[0]===1).map(x=>x[1]),p0=p.filter(x=>x[0]===0).map(x=>x[1]);if(p1.length<30||p0.length<30)continue;const diff=mean(p1)-mean(p0),se=Math.sqrt(sd(p1)**2/p1.length+sd(p0)**2/p0.length),z=se?diff/se:0;transitions.push({from:a,to:b,diff,n:p.length,p:erfc(Math.abs(z)/Math.SQRT2)});}
- const qt=benjaminiHochberg(transitions.map(r=>r.p));transitions.forEach((r,i)=>r.q=qt[i]);return{effects,sleep,doses,work,corr,corrHabits:linkHabits,transitions};}
+ for(const a of linkHabits)for(const b of linkHabits){if(a===b)continue;const x=[],y=[];for(let i=1;i<days.length;i++){x.push(days[i-1][a]);y.push(residuals[b][i]);}const r=diffStats(x,y);if(r)transitions.push({from:a,to:b,diff:r.effect,n:r.n,p:r.p});}
+ const qt=benjaminiHochberg(transitions.map(r=>r.p));transitions.forEach((r,i)=>r.q=qt[i]);
+ return{effects,sleep,doses,work,corr,corrHabits:linkHabits,transitions};
+}
 export function rollingMean(days,key,w=7){return days.map((d,i)=>mean(days.slice(Math.max(0,i-w+1),i+1).map(x=>x[key])));}
 export function makeDailyRows(days,habits){return days.map(d=>({Date:d.k,"Study minutes":d.study_min,"Study state":d.study_state,"Work day":d.work_state??"","Morning mood":d.mood_am,"Night mood":d.mood_pm,"Physical health":d["Physical Health"],"Lunch quality":d["Lunch Quality"],"Dinner quality":d["Dinner Quality"],"Exercise minutes":d.exercise_min,"English minutes":d.english_min,"Reading pages":d.reading_pages,"Social media minutes":d.social_media_min,"Water intake (ml)":d.water_ml,"Sleep hours":d.sleep_h,"Bedtime":Number.isFinite(d.bed_min)?toHMS(d.bed_min):"","Wake time":Number.isFinite(d.wake_min)?toHMS(d.wake_min):"","Bedtime interpretation":d.bed_status,...Object.fromEntries(habits.map(h=>[h,d[h]]))}));}
 export function makeAuditRows(audit){return audit.map(({_row,_activity,_date,...r})=>r);}
