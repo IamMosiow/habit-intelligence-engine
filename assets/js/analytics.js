@@ -60,7 +60,7 @@ export function runAnalysis(data){
  const qd=benjaminiHochberg(doses.map(r=>r.p));doses.forEach((r,i)=>r.q=qd[i]);
  const workX=days.map(d=>d.work_state==="Work"?1:d.work_state==="Off"?0:NaN),work=diffStats(workX,days.map(d=>d.study_min));
  const linkHabits=habits.filter(h=>days.filter(d=>Number.isFinite(d[h])).length>200);
- const residuals=Object.fromEntries(linkHabits.map(h=>[h,days.map((d,i)=>d[h]-(Number.isFinite(d[h])?mean(days.slice(Math.max(0,i-30),Math.min(days.length,i+31)).map(x=>x[h]).filter(Number.isFinite)):NaN))]));
+ const residuals=Object.fromEntries(linkHabits.map(h=>[h,days.map((d,i)=>{const a=days.slice(Math.max(0,i-30),Math.min(days.length,i+31)).map(x=>x[h]).filter(Number.isFinite);return Number.isFinite(d[h])&&a.length>=21?d[h]-mean(a):NaN;})]));
  const pearson=(x,y)=>{const p=x.map((v,i)=>[v,y[i]]).filter(([a,b])=>Number.isFinite(a)&&Number.isFinite(b));if(p.length<2)return NaN;const mx=mean(p.map(z=>z[0])),my=mean(p.map(z=>z[1])),den=Math.sqrt(p.reduce((a,z)=>a+(z[0]-mx)**2,0)*p.reduce((a,z)=>a+(z[1]-my)**2,0));return den?p.reduce((a,z)=>a+(z[0]-mx)*(z[1]-my),0)/den:NaN;};
  const corr=linkHabits.map(a=>linkHabits.map(b=>pearson(residuals[a],residuals[b]))),transitions=[];
  for(const a of linkHabits)for(const b of linkHabits){if(a===b)continue;const x=[],y=[];for(let i=1;i<days.length;i++){x.push(days[i-1][a]);y.push(residuals[b][i]);}const r=diffStats(x,y);if(r)transitions.push({from:a,to:b,diff:r.effect,n:r.n,p:r.p});}
