@@ -2,19 +2,19 @@ import{parseCSVRows,parseDate,runAnalysis,rollingMean,mean,fmt,dateKey,parseCloc
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));let data,stats,page="overview",goal=120,habit="";
 const db=new Promise((ok,no)=>{let q=indexedDB.open("daily-compass",1);q.onupgradeneeded=()=>q.result.createObjectStore("data");q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)}),store=async rows=>{let d=await db;return new Promise((ok,no)=>{let t=d.transaction("data","readwrite");t.objectStore("data").put(rows,"source");t.oncomplete=ok;t.onerror=()=>no(t.error)})},restore=async()=>{let d=await db;return new Promise((ok,no)=>{let q=d.transaction("data").objectStore("data").get("source");q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)})};
 function parseCSVText(text){
- const s=String(text??"").replace(/^\\uFEFF/,""),rows=[];let row=[],field="",quoted=false;
+ const s=String(text??"").replace(/^\uFEFF/,""),rows=[];let row=[],field="",quoted=false;
  for(let i=0;i<s.length;i++){
   const ch=s[i],next=s[i+1];
   if(quoted){if(ch==='"'&&next==='"'){field+='"';i++}else if(ch==='"')quoted=false;else field+=ch}
   else if(ch==='"'){if(field.length)throw Error("Malformed CSV: quote found inside an unquoted field.");quoted=true}
   else if(ch===","){row.push(field);field=""}
-  else if(ch==="\\n"||ch==="\\r"){if(ch==="\\r"&&next==="\\n")i++;row.push(field);field="";if(row.some(v=>v!==""))rows.push(row);row=[]}
+  else if(ch==="\n"||ch==="\r"){if(ch==="\r"&&next==="\n")i++;row.push(field);field="";if(row.some(v=>v!==""))rows.push(row);row=[]}
   else field+=ch;
  }
  if(quoted)throw Error("Malformed CSV: an opening quote was not closed.");
  row.push(field);if(row.some(v=>v!==""))rows.push(row);
  if(!rows.length)throw Error("CSV is empty.");
- const headers=rows.shift().map((h,i)=>i===0?h.replace(/^\\uFEFF/,"").trim():h.trim());
+ const headers=rows.shift().map((h,i)=>i===0?h.replace(/^\uFEFF/,"").trim():h.trim());
  if(headers.some(h=>!h))throw Error("CSV contains an empty column name.");
  if(new Set(headers).size!==headers.length)throw Error("CSV contains duplicate column names.");
  return rows.map((cells,index)=>{if(cells.length>headers.length)throw Error("CSV row "+(index+2)+" has more fields than the header.");const obj={};headers.forEach((h,i)=>obj[h]=cells[i]??"");return obj});
